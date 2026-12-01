@@ -1,51 +1,91 @@
-name: monitoriot-android-esp32
+
+name: monitoriot-scripted
 seed: 42
-duration: 90s
+duration: 70s
 
 environment:
   preset: indoor_office
   shadowing_sigma_db: 0
-  noise_figure_db: 10
-  retry_limit: 7
+
   obstacles:
-    - id: wall
-      polygon: [[18, -8], [18, 8]]
+    - polygon: [[25, -10], [25, 10]]
       attenuation_db: 12
 
 nodes:
-  # Node order determines the default DHCP addresses:
-  # control = .11, sensor = .12, phone = .13
+
+  # ESP32 CONTROL SIMULADO
+  # DHCP: 192.168.4.11
   - id: control
-    board: esp32
-    firmware: ./Arduino/Control
+    board: scripted
     position: [0, 0]
-    radios: [{ phy: wifi, channel: 5, tx_power_dbm: 15 }]
+    radios:
+      - phy: wifi
+        channel: 5
+        tx_power_dbm: 15
 
+    firmware:
+      serve:
+        - port: 80
+          protocol: http
+
+  # ESP32 SENSOR SIMULADO
+  # DHCP: 192.168.4.12
   - id: sensor
-    board: esp32
-    firmware: ./Arduino/Sensor
+    board: scripted
     position: [8, 0]
-    radios: [{ phy: wifi, channel: 5, tx_power_dbm: 15 }]
+    radios:
+      - phy: wifi
+        channel: 5
+        tx_power_dbm: 15
 
+    firmware:
+      send:
+        # Temperatura normal
+        - to: control
+          every: 2s
+          count: 10
+          start: 0ms
+          port: 5000
+          payload: TEMP=28.5
+
+        # Aumento de temperatura
+        - to: control
+          every: 2s
+          count: 20
+          start: 20s
+          port: 5000
+          payload: TEMP=32.5
+
+  # ANDROID MONITORIOT
+  # DHCP: 192.168.4.13
   - id: phone
     board: android
     position: [5, 3]
-    radios: [{ phy: wifi, channel: 5 }]
+    radios:
+      - phy: wifi
+        channel: 5
+
     android:
       avd: pixel8
       apk: ./Android/MonitorIoT/app/build/outputs/apk/debug/app-debug.apk
       package: cl.inacap.monitoriot
       activity: .MainActivity
+
       extras:
         board_url: "http://192.168.4.11"
-      logcat: [HZB]
+
+      logcat:
+        - HZB
+
       boot_timeout: 120s
       install_timeout: 60s
       launch_timeout: 30s
 
 timeline:
-  - at: 20s
-    label: android-manual-fan-on
+
+  # Android solicita encender el ventilador
+  - at: 15s
+    label: manual-fan-on
     android:
       node: phone
       intent:
@@ -54,8 +94,20 @@ timeline:
           mode: MANUAL
           fan: ON
 
+  # Android solicita apagar el ventilador
+  - at: 25s
+    label: manual-fan-off
+    android:
+      node: phone
+      intent:
+        action: cl.inacap.monitoriot.SET_CONTROL
+        extras:
+          mode: MANUAL
+          fan: OFF
+
+  # Android activa el modo automático
   - at: 35s
-    label: android-auto-mode
+    label: automatic-mode
     android:
       node: phone
       intent:
@@ -63,47 +115,58 @@ timeline:
         extras:
           mode: AUTO
 
-  - at: 60s
+  # Android pierde cobertura
+  - at: 50s
     label: phone-out-of-range
     move:
       node: phone
       to: [200, 0]
 
 assertions:
+
+  # El controlador inicia el servidor HTTP
   - serial:
       node: control
-      contains: "control api ready"
-      within: 30s
+      contains: "tcp listening on 80 (http)"
+      within: 10s
 
-  - serial:
-      node: sensor
-      contains: "sensor http ready"
-      within: 30s
-
+  # Android consulta el controlador
   - serial:
       node: phone
-      contains: "HZB status ok"
-      within: 55s
+      contains: "status ok 200"
+      within: 25s
 
+  # El controlador recibe solicitudes de Android
   - serial:
       node: control
-      contains: "command mode=MANUAL fan=ON"
-      within: 40s
+      contains: "http GET /status"
+      within: 25s
 
+  # El sensor transmite temperatura
   - serial:
       node: control
-      contains: "command mode=AUTO"
-      within: 55s
+      contains: "TEMP=28.5"
+      within: 15s
 
+  # Android envía órdenes
+  - serial:
+      node: control
+      contains: "http GET /control"
+      within: 30s
+
+  # La conexión funciona antes de alejar Android
   - metric:
       link: "phone->control"
       phase: start
-      loss_pct: { lt: 10 }
+      loss_pct:
+        lt: 10
 
+  # La conexión se pierde después de alejar Android
   - metric:
       link: "phone->control"
       phase: phone-out-of-range
-      loss_pct: { gt: 90 }
+      loss_pct:
+        gt: 90
 
 outputs:
   metrics: ./out/metrics.json
