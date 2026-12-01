@@ -1,0 +1,111 @@
+name: monitoriot-android-esp32
+seed: 42
+duration: 90s
+
+environment:
+  preset: indoor_office
+  shadowing_sigma_db: 0
+  noise_figure_db: 10
+  retry_limit: 7
+  obstacles:
+    - id: wall
+      polygon: [[18, -8], [18, 8]]
+      attenuation_db: 12
+
+nodes:
+  # Node order determines the default DHCP addresses:
+  # control = .11, sensor = .12, phone = .13
+  - id: control
+    board: esp32
+    firmware: ./Arduino/Control
+    position: [0, 0]
+    radios: [{ phy: wifi, channel: 5, tx_power_dbm: 15 }]
+
+  - id: sensor
+    board: esp32
+    firmware: ./Arduino/Sensor
+    position: [8, 0]
+    radios: [{ phy: wifi, channel: 5, tx_power_dbm: 15 }]
+
+  - id: phone
+    board: android
+    position: [5, 3]
+    radios: [{ phy: wifi, channel: 5 }]
+    android:
+      avd: pixel8
+      apk: ./Android/MonitorIoT/app/build/outputs/apk/debug/app-debug.apk
+      package: cl.inacap.monitoriot
+      activity: .MainActivity
+      extras:
+        board_url: "http://192.168.4.11"
+      logcat: [HZB]
+      boot_timeout: 120s
+      install_timeout: 60s
+      launch_timeout: 30s
+
+timeline:
+  - at: 20s
+    label: android-manual-fan-on
+    android:
+      node: phone
+      intent:
+        action: cl.inacap.monitoriot.SET_CONTROL
+        extras:
+          mode: MANUAL
+          fan: ON
+
+  - at: 35s
+    label: android-auto-mode
+    android:
+      node: phone
+      intent:
+        action: cl.inacap.monitoriot.SET_CONTROL
+        extras:
+          mode: AUTO
+
+  - at: 60s
+    label: phone-out-of-range
+    move:
+      node: phone
+      to: [200, 0]
+
+assertions:
+  - serial:
+      node: control
+      contains: "control api ready"
+      within: 30s
+
+  - serial:
+      node: sensor
+      contains: "sensor http ready"
+      within: 30s
+
+  - serial:
+      node: phone
+      contains: "HZB status ok"
+      within: 55s
+
+  - serial:
+      node: control
+      contains: "command mode=MANUAL fan=ON"
+      within: 40s
+
+  - serial:
+      node: control
+      contains: "command mode=AUTO"
+      within: 55s
+
+  - metric:
+      link: "phone->control"
+      phase: start
+      loss_pct: { lt: 10 }
+
+  - metric:
+      link: "phone->control"
+      phase: phone-out-of-range
+      loss_pct: { gt: 90 }
+
+outputs:
+  metrics: ./out/metrics.json
+  pcap: ./out/air.pcap
+  events: ./out/events.jsonl
